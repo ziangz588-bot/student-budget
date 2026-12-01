@@ -131,7 +131,7 @@ function monthRolloverIfNeeded(targetMonth){
   state.txns.forEach(function(t){if(t.type==="income")income+=t.amountCents;else{spent+=t.amountCents;if(t.tag==="餐饮")mealSpent+=t.amountCents;}});
   var B=c.totalCents+income;
   var realRemain=B-F-spent;
-  var piggyAutoFull=c.mealCents*D-mealSpent;
+  var piggyAutoFull=computeDailySaves(D).reduce(function(s,t){return s+t.amountCents;},0);
   var piggyManual=(state.piggyTxns||[]).reduce(function(s,t){return s+t.amountCents;},0);
   var piggyEnd=piggyAutoFull+piggyManual;
   var carried=Math.max(realRemain,piggyEnd);
@@ -174,10 +174,32 @@ function settleMonthNow(){
 function simBarCard(d){
   var sim=!!state.config.testDate;
   return '<div class="card" style="border-color:'+(sim?"#f0b429":"var(--line)")+'"><b>日期模拟'+(sim?"（模拟中）":"")+'</b>'
-  +'<p class="muted">现在按 '+(sim?"模拟日期":"手机真实日期")+' <b>'+d.ed+'</b> 计算。改日期后所有数据按那天重算（饭钱预留、今日可用、吃饭进度都会变）；跨到新月份会自动结算：明细归档、结余进小金库、账单清零。结算前会自动备份一份，可恢复。</p>'
+  +'<p class="muted">现在按 '+(sim?"模拟日期":"手机真实日期")+' <b>'+d.ed+'</b> 计算。改日期后所有数据按那天重算（饭钱预留、今日预算、吃饭进度都会变）；跨到新月份会自动结算：明细归档、结余进小金库、账单清零。结算前会自动备份一份，可恢复。</p>'
   +'<label>模拟日期</label><input id="simDate" type="date" value="'+d.ed+'" onchange="setSimDate(this.value)">'
   +'<div class="stepbtn"><button class="small ghost" onclick="shiftSimDay(-1)">前一天</button><button class="small ghost" onclick="shiftSimDay(1)">后一天</button><button class="small ghost" onclick="jumpNextMonth()">跳到下月1号</button><button class="small ghost" onclick="backToRealToday()">回到真实今天</button></div>'
   +'<div class="stepbtn"><button class="small" onclick="settleMonthNow()">手动月度重置（结算到下月）</button>'+(hasBackup()?'<button class="small ghost" onclick="restoreBackup()">恢复结算前备份</button>':"")+'</div></div>';
+}
+function computeDailySaves(uptoDay){
+  var c=state.config,month=c.month,D=daysInMonth(month);
+  var F=c.fixed.filter(function(f){return f.enabled;}).reduce(function(s,f){return s+fixedMonthlyEquiv(f);},0);
+  var base=D>0?(c.totalCents-F-c.savingCents)/D:0;
+  var saves=[],locked=0;
+  for(var d=1;d<=uptoDay;d++){
+    var ds=month+"-"+String(d).padStart(2,"0");
+    var spentBefore=0,incomeBefore=0,spentDay=0,manualBefore=0;
+    state.txns.forEach(function(t){
+      if(t.date<month+"-01")return;
+      if(t.type==="income"){if(t.date<ds)incomeBefore+=t.amountCents;}
+      else{if(t.date<ds)spentBefore+=t.amountCents;if(t.date===ds)spentDay+=t.amountCents;}
+    });
+    (state.piggyTxns||[]).forEach(function(t){if(t.kind!=="carryover"&&t.date<ds)manualBefore+=t.amountCents;});
+    var remStart=(c.totalCents+incomeBefore)-F-c.savingCents-spentBefore-manualBefore-locked;
+    var Rd=D-d+1;
+    var budgetD=Rd>0?Math.min(base,remStart/Rd):0;
+    var surplus=Math.round(budgetD-spentDay);
+    if(surplus>0){saves.push({date:ds,amountCents:surplus,kind:"daily_save",note:"今日省钱自动存入"});locked+=surplus;}
+  }
+  return saves;
 }
 function derived(){
   var c=state.config,month=c.month,D=daysInMonth(month),ed=effDate();
@@ -198,7 +220,8 @@ function derived(){
     state.txns.forEach(function(t){if(t.date===ds&&t.type!=="income"&&t.tag==="餐饮")ms+=t.amountCents;});
     mealSavedSoFar+=c.mealCents-ms;
   }
-  var piggyAuto=0;
+  var dailySaveEntries=computeDailySaves(Math.max(0,day-1));
+  var piggyAuto=dailySaveEntries.reduce(function(s,t){return s+t.amountCents;},0);
   var piggyManual=(state.piggyTxns||[]).reduce(function(s,t){return s+t.amountCents;},0);
   var piggyCarry=(state.piggyTxns||[]).filter(function(t){return t.kind==="carryover";}).reduce(function(s,t){return s+t.amountCents;},0);
   var piggy=piggyAuto+piggyManual;
@@ -214,7 +237,13 @@ function derived(){
   var mealReserveTotal=c.mealCents*D;
   var mealReservePast=c.mealCents*Math.max(0,day-1);
   var mealReserveRemaining=c.mealCents*R;
-  return {D:D,day:day,R:R,F:F,income:income,spent:spent,todaySpent:todaySpent,mealSpent:mealSpent,B:B,rem:rem,remTotal:remTotal,freeTotal:freeTotal,piggy:piggy,piggyAuto:piggyAuto,mealSavedSoFar:mealSavedSoFar,piggyManual:piggyManual,piggyCarry:piggyCarry,piggyLocked:piggyLocked,remDaily:remDaily,avg:avg,realRemain:realRemain,todayAllowance:R>0?remDaily/R:0,ed:ed,mealReserveTotal:mealReserveTotal,mealReservePast:mealReservePast,mealReserveRemaining:mealReserveRemaining};
+  var dynamicDaily=R>0?remDaily/R:0;
+  var baseDailyBudget=D>0?(c.totalCents-F-c.savingCents)/D:0;
+  var dynamicStart=R>0?(remDaily+todaySpent)/R:0;
+  var todayBudget=R>0?Math.min(baseDailyBudget,dynamicStart):0;
+  var todaySaved=todayBudget-todaySpent;
+  var monthSavedBuffer=piggyAuto;
+  return {D:D,day:day,R:R,F:F,income:income,spent:spent,todaySpent:todaySpent,mealSpent:mealSpent,B:B,rem:rem,remTotal:remTotal,freeTotal:freeTotal,piggy:piggy,piggyAuto:piggyAuto,dailySaveEntries:dailySaveEntries,mealSavedSoFar:mealSavedSoFar,piggyManual:piggyManual,piggyCarry:piggyCarry,piggyLocked:piggyLocked,remDaily:remDaily,avg:avg,realRemain:realRemain,todayAllowance:dynamicDaily,dynamicDaily:dynamicDaily,baseDailyBudget:baseDailyBudget,todayBudget:todayBudget,todaySaved:todaySaved,monthSavedBuffer:monthSavedBuffer,ed:ed,mealReserveTotal:mealReserveTotal,mealReservePast:mealReservePast,mealReserveRemaining:mealReserveRemaining};
 }
 function conclusion(d){
   var c=state.config;
@@ -223,8 +252,8 @@ function conclusion(d){
     var piggyTip=d.piggy>0?"；小金库还有 "+fmt(d.piggy)+" 可以调用补上":"";
     return {t:"已经超支了，先二选一",r:"按 "+fmt(c.mealCents)+" 吃还能吃 "+o.eatDays.toFixed(1)+" 天；摊到月底每天 "+fmt(o.perDay)+piggyTip,a:"在下面超支卡里选模式一或模式二，或从小金库调用补足"};
   }
-  if(d.todaySpent>d.todayAllowance)return {t:"今天收一收",r:"今天已花 "+fmt(d.todaySpent)+"，超过今日可用 "+fmt(d.todayAllowance),a:"今天别再花了，超出的会摊到后面几天"};
-  return {t:"今天可以正常花",r:"今日可用 "+fmt(d.todayAllowance)+"，其中饭钱留 "+fmt(c.mealCents),a:"自由钱约 "+fmt(d.todayAllowance-c.mealCents)+"，买大件先去试算"};
+  if(d.todaySpent>d.todayBudget)return {t:"今天收一收",r:"今天已花 "+fmt(d.todaySpent)+"，超过今日预算 "+fmt(d.todayBudget)+"，今日省钱是 "+fmt(d.todaySaved),a:"今天别再花了，超出的会让后面几天的预算变小"};
+  return {t:"今天可以正常花",r:"今日预算 "+fmt(d.todayBudget)+"，其中饭钱留 "+fmt(c.mealCents)+"，今日省钱 "+fmt(d.todaySaved),a:"自由钱约 "+fmt(Math.max(0,d.todayBudget-c.mealCents))+"，买大件先去试算"};
 }
 function overspendCard(d){
   var c=state.config;
@@ -274,7 +303,7 @@ function spentByCategoryCard(d){
 }
 function renderHome(){
   var d=derived(),c=state.config,con=conclusion(d);
-  var todayMeal=todayMealSpent(d),todayLeft=d.todayAllowance-d.todaySpent,mealDiff=todayMeal-c.mealCents;
+  var todayMeal=todayMealSpent(d),todaySaved=d.todaySaved,mealDiff=todayMeal-c.mealCents;
   var mealPct=d.mealReserveTotal>0?Math.min(100,d.mealSpent/d.mealReserveTotal*100):0;
   var forecast=d.avg>0?(d.realRemain/d.avg>=d.R?"够花到月末，预计月底结余 "+fmt(d.realRemain-d.avg*d.R):"照这个速度约 "+(d.realRemain/d.avg).toFixed(1)+" 天后花完"):"暂无足够记录预测";
   var lock="";
@@ -284,14 +313,14 @@ function renderHome(){
   guide("新手四步，照着点就行",["先点顶栏「设置」：填这个月总共多少钱、每天饭钱留多少（如 45 元），保存一次就行。","每天点「记一笔」：填金额、选标签、保存，首页数字会自动变。","想买耳机/衣服先点「能不能买」：填价格看红黄绿，再决定买不买。","哪天懒得记了：到「记一笔」最上面填一下手里还剩多少钱，一键校准。"])
   +simBarCard(d)
   +'<div class="card"><div class="muted">'+c.month+' · 今天（'+d.ed+(c.testDate?"，测试日期":"，真实日期")+'）· 还剩 '+d.R+' 天</div><div class="row" style="align-items:flex-end"><div><div class="big">'+fmt(d.rem)+'</div><div class="muted">剩余可花（本月剩余，不含小金库）</div></div><div><div style="font-size:26px;font-weight:700">'+fmt(d.rem-d.mealReserveRemaining)+'</div><div class="muted">去掉饭钱后可花（已留出接下来 '+d.R+' 天饭钱 '+fmt(d.mealReserveRemaining)+'）</div></div></div><div class="muted">已扣固定费 '+fmt(d.F)+'、存款目标 '+fmt(c.savingCents)+' · 本月总金额 '+fmt(d.B)+' · 已花 '+fmt(d.spent)+'</div>'+lock
-  +'<div class="row" style="margin-top:10px"><div>今日可用<br><b style="font-size:20px">'+fmt(d.todayAllowance)+'</b></div><div>今日已花<br><b style="font-size:20px">'+fmt(d.todaySpent)+'</b></div><div>今日还剩<br><b style="font-size:20px"'+(todayLeft<0?' class="red"':"")+'>'+fmt(todayLeft)+'</b></div><div>小金库<br><b style="font-size:20px">'+fmt(Math.max(0,d.piggy))+'</b>'+(d.piggy<0?' <span class="red">（实际 '+fmt(d.piggy)+'）</span>':"")+'<br><button class="small ghost" onclick="goPage(\'wish\')">存取小金库</button></div></div>'
-  +'<p class="muted">今日还剩 = 今日可用 '+fmt(d.todayAllowance)+' − 今日已花 '+fmt(d.todaySpent)+' = <b'+(todayLeft<0?' class="red"':"")+'>'+fmt(todayLeft)+'</b>'+(todayLeft<0?'，今天已经花超了，超出的会摊到后面几天':'')+'。今天吃饭已花 '+fmt(todayMeal)+'，饭钱标准 '+fmt(c.mealCents)+'：'+(mealDiff>0?'<b class="red">已超标准 '+fmt(mealDiff)+'</b>，超的这部分先由今天的自由钱补，今日可用只会摊薄一点，所以看起来变动不大':(mealDiff<0?'还可吃 '+fmt(-mealDiff):'正好等于标准'))+'。</p>'
+  +'<div class="row" style="margin-top:10px"><div>今日预算<br><b style="font-size:20px">'+fmt(d.todayBudget)+'</b></div><div>今日已花<br><b style="font-size:20px">'+fmt(d.todaySpent)+'</b></div><div>今日省钱<br><b style="font-size:20px"'+(todaySaved<0?' class="red"':"")+'>'+fmt(todaySaved)+'</b></div><div>小金库<br><b style="font-size:20px">'+fmt(Math.max(0,d.piggy))+'</b>'+(d.piggy<0?' <span class="red">（实际 '+fmt(d.piggy)+'）</span>':"")+'<br><button class="small ghost" onclick="goPage(\'wish\')">存取小金库</button></div></div>'
+  +'<p class="muted">今日省钱 = 今日预算 '+fmt(d.todayBudget)+' − 今日已花 '+fmt(d.todaySpent)+' = <b'+(todaySaved<0?' class="red"':"")+'>'+fmt(todaySaved)+'</b>'+(todaySaved<0?'，负数表示今天已经超预算，超出的会让后面几天的预算变小':'，正数表示今天还没花完预算')+'。过完的日子已自动存入小金库 '+fmt(Math.max(0,d.piggyAuto))+'，今天的今日省钱过完今天才存入。今天吃饭已花 '+fmt(todayMeal)+'，饭钱标准 '+fmt(c.mealCents)+'：'+(mealDiff>0?'<b class="red">已超标准 '+fmt(mealDiff)+'</b>，超的这部分先由今天的自由钱补；只要今日省钱还是正数，就没超今日预算':(mealDiff<0?'还可吃 '+fmt(-mealDiff):'正好等于标准'))+'。</p>'
   +'<p class="muted">剩余可花只算本月剩余，不含小金库；小金库 '+fmt(Math.max(0,d.piggy))+' 没调用前不算进来，手动调用到本月后才变成剩余可花。</p>'
-  +'<details><summary>今日可用怎么算的（点开看，数字是当前的）</summary><p class="muted">第一步 剩余可花 = 月总金额 '+fmt(d.B)+'（含本月收入 '+fmt(d.income)+'）− 固定费 '+fmt(d.F)+' − 存款目标 '+fmt(c.savingCents)+' − 本月已花 '+fmt(d.spent)+' − 已进小金库的 '+fmt(d.piggyLocked)+' = '+fmt(d.rem)+'。小金库没调用前不放在剩余可花里，剩余可花就是本月剩余；把小金库钱手动调用到本月金额后，才变成剩余可花（小金库和存款目标是两个分开的）。<br>去掉饭钱后可花 = 剩余可花 − 接下来 '+d.R+' 天饭钱预留 '+fmt(d.mealReserveRemaining)+' = '+fmt(d.rem-d.mealReserveRemaining)+'，这是不动饭钱、可以随便花的钱。<br>第二步 今日可用 = 剩余可花 ÷ 剩余 '+d.R+' 天（包括今天）= '+fmt(d.todayAllowance)+'。今天花超了不会卡你，超出的摊到后面几天，明天自动变小。饭钱不够每天 '+fmt(c.mealCents)+' 时，这个数就是「要活到月底每天吃多少」。</p></details></div>'
+  +'<details><summary>今日预算怎么算的（点开看，数字是当前的）</summary><p class="muted">第一步 剩余可花 = 月总金额 '+fmt(d.B)+'（含本月收入 '+fmt(d.income)+'）− 固定费 '+fmt(d.F)+' − 存款目标 '+fmt(c.savingCents)+' − 本月已花 '+fmt(d.spent)+' − 已进小金库的 '+fmt(d.piggyLocked)+' = '+fmt(d.rem)+'。小金库没调用前不放在剩余可花里，剩余可花就是本月剩余；把小金库钱手动调用到本月金额后，才变成剩余可花（小金库和存款目标是两个分开的）。<br>去掉饭钱后可花 = 剩余可花 − 接下来 '+d.R+' 天饭钱预留 '+fmt(d.mealReserveRemaining)+' = '+fmt(d.rem-d.mealReserveRemaining)+'，这是不动饭钱、可以随便花的钱。<br>第二步 月初每日预算 =（月总金额设置 '+fmt(c.totalCents)+' − 固定费 '+fmt(d.F)+' − 存款目标 '+fmt(c.savingCents)+'）÷ 本月 '+d.D+' 天 = '+fmt(d.baseDailyBudget)+'。接下来平均每天可花 = 剩余可花 ÷ 剩余 '+d.R+' 天（包括今天）= '+fmt(d.dynamicDaily)+'，这个数只作参考，不当今日预算。<br>第三步 今日预算 = min（月初每日预算 '+fmt(d.baseDailyBudget)+'，接下来平均每天可花 '+fmt(d.dynamicDaily)+'）= '+fmt(d.todayBudget)+'，只降不升：省钱不会让明天的预算变大，只有超支到后面不够花时才变小。今日省钱 = 今日预算 − 今日已花 = '+fmt(d.todaySaved)+'。过完每一天，当天的今日省钱（当天今日预算 − 当天已花，为正时）自动存入小金库并从剩余可花里锁住，已自动存入 '+fmt(Math.max(0,d.piggyAuto))+'；今天还没过完，今天的今日省钱先不存。饭钱不够每天 '+fmt(c.mealCents)+' 时，接下来平均每天可花就是「要活到月底每天吃多少」。</p></details></div>'
   +spentByCategoryCard(d)
   +'<div class="card"><b>饭钱预留（随日期实时变）</b><div class="big" style="font-size:26px">'+fmt(d.mealReserveRemaining)+'</div>'
   +'<p class="muted">接下来还需预留 = 每天 '+fmt(c.mealCents)+' × 剩余 '+d.R+' 天，随日期每天自动少 '+fmt(c.mealCents)+'。全月共预留 '+fmt(d.mealReserveTotal)+'，已经过去的 '+(d.day-1)+' 天占 '+fmt(d.mealReservePast)+'，今天占 '+fmt(c.mealCents)+'。</p>'
-  +(d.remDaily<d.mealReserveRemaining?'<p><b class="red">饭钱不够每天 '+fmt(c.mealCents)+' 了：</b>要活到月底，接下来每天吃 <b>'+fmt(d.todayAllowance)+'</b>（剩余可花 '+fmt(d.rem)+' ÷ '+d.R+' 天）。补 '+fmt(d.mealReserveRemaining-d.remDaily)+' 恢复每天 '+fmt(c.mealCents)+'。</p>':'<p class="muted">饭钱够每天 '+fmt(c.mealCents)+'：每天可用 '+fmt(d.todayAllowance)+'，其中饭钱 '+fmt(c.mealCents)+'、自由钱 '+fmt(Math.max(0,d.todayAllowance-c.mealCents))+'。</p>')
+  +(d.remDaily<d.mealReserveRemaining?'<p><b class="red">饭钱不够每天 '+fmt(c.mealCents)+' 了：</b>要活到月底，接下来每天吃 <b>'+fmt(d.dynamicDaily)+'</b>（剩余可花 '+fmt(d.rem)+' ÷ '+d.R+' 天）。补 '+fmt(d.mealReserveRemaining-d.remDaily)+' 恢复每天 '+fmt(c.mealCents)+'。</p>':'<p class="muted">饭钱够每天 '+fmt(c.mealCents)+'：今日预算 '+fmt(d.todayBudget)+'，其中饭钱 '+fmt(c.mealCents)+'、自由钱 '+fmt(Math.max(0,d.todayBudget-c.mealCents))+'。</p>')
   +'<details><summary>饭钱预留怎么算的</summary><p class="muted">接下来还需预留 = 每天饭钱 '+fmt(c.mealCents)+' × 剩余 '+d.R+' 天 = '+fmt(d.mealReserveRemaining)+'，日期每过一天少 '+fmt(c.mealCents)+'。本月总饭钱 = '+fmt(c.mealCents)+' × '+d.D+' 天 = '+fmt(d.mealReserveTotal)+'，吃饭进度 = 已花饭钱 ÷ 本月总饭钱。饭钱不够时「要活到月底每天吃多少」= 剩余可花 ÷ 剩余天数，不设固定生存线。</p></details>'
   +'<label>吃饭进度：已花饭钱 '+fmt(d.mealSpent)+' / 本月总饭钱 '+fmt(d.mealReserveTotal)+'（'+(d.mealReserveTotal>=d.mealSpent?'还剩饭钱 '+fmt(d.mealReserveTotal-d.mealSpent):'已超 '+fmt(d.mealSpent-d.mealReserveTotal))+'，已用 '+mealPct.toFixed(0)+'%）</label><div class="progress"><i style="width:'+mealPct+'%"></i></div>'
   +'<p class="muted">本月总饭钱 = 每天 '+fmt(c.mealCents)+' × '+d.D+' 天。进度条满 = 本月饭钱花完。</p>'
@@ -363,19 +392,19 @@ function renderWish(){
     var cool=days<3?' <span class="pill">冷静期还剩 '+(3-days)+' 天</span>':"";
     return '<div class="listitem"><div><b>'+w.name+'</b> '+cool+'<div class="muted">'+w.tag+' · '+fmt(w.priceCents)+' · 小金库还差 '+fmt(left)+' · '+(w.status==="bought"?"已买":"想买")+'</div><div class="bar"><i style="width:'+(w.priceCents>0?Math.min(100,Math.max(0,d.piggy)/w.priceCents*100):0)+'%"></i></div></div><div>'+(w.status!=="bought"?'<button class="small" onclick="buyWish(\''+w.id+'\')">购买</button>':"")+' <button class="small danger" onclick="delWish(\''+w.id+'\')">删</button></div></div>';
   }).join("")||'<p class="muted">心愿单是空的，去「能不能买」里加入。</p>';
-  var kindName={in_month:"从本月划入",in_external:"外部存入",adjust:"改余额",out_to_month:"调用到本月",spend:"买心愿单",carryover:"上月结余转入"};
-  var ledger=(state.piggyTxns||[]).slice().reverse().map(function(t){
-    return '<div class="listitem"><div><b>'+(kindName[t.kind]||t.kind)+'</b><div class="muted">'+t.date+' '+(t.note||"")+'</div></div><div style="text-align:right"><b>'+fmt(t.amountCents)+'</b><br><button class="small danger" onclick="delPiggyTxn(\''+t.id+'\')">撤销</button></div></div>';
+  var kindName={in_month:"从本月划入",in_external:"外部存入",adjust:"改余额",out_to_month:"调用到本月",spend:"买心愿单",carryover:"上月结余转入",daily_save:"每日省钱自动存入"};
+  var ledger=(state.piggyTxns||[]).concat(d.dailySaveEntries||[]).slice().sort(function(a,b){return b.date.localeCompare(a.date);}).map(function(t){
+    return '<div class="listitem"><div><b>'+(kindName[t.kind]||t.kind)+'</b><div class="muted">'+t.date+' '+(t.note||"")+'</div></div><div style="text-align:right"><b>'+fmt(t.amountCents)+'</b>'+(t.kind==="daily_save"?"":'<br><button class="small danger" onclick="delPiggyTxn(\''+t.id+'\')">撤销</button>')+'</div></div>';
   }).join("")||'<p class="muted">还没有手动存取记录。</p>';
   document.getElementById("page-wish").innerHTML=
-  guide("这个栏目是干什么的：想买的东西先放着攒钱，小金库随时存取",["每天吃饭省下的钱月中先不进小金库，月底结算时连同存下来的钱一起算进去；也可以在下面手动存入、改余额。","本月钱不够时：点「调用到本月」，小金库的钱立刻补进本月可用，今日可用和饭钱预留跟着重算。","心愿单有 3 天冷静期，攒够了点「购买」优先从小金库扣，自动记一笔。"])
-  +'<div class="card"><b>小金库余额 '+fmt(d.piggy)+'</b><p class="muted">上月结转和手动存取合计 '+fmt(d.piggyManual)+'。本月吃饭已省 '+fmt(d.mealSavedSoFar)+'（还没进小金库，月底结算时才算进去）。小金库的钱没调用前不算进剩余可花，手动调用到本月后才变成剩余可花。</p>'
-  +'<details><summary>小金库余额怎么算的</summary><p class="muted">小金库和存款目标是两个分开的：存款目标是月初先扣掉的「打算存多少」，小金库是已经攒下来的钱。本月吃饭已省 = 已过去每一天（饭钱标准 − 当天餐饮已花）之和，月中先不进小金库、还算在剩余可花里，月底结算时连同存下来的钱一起算进小金库。手动存取 = 下面流水合计（存入为正，调用/买心愿单为负，改余额记差额）。小金库的钱没调用前不放在剩余可花里，剩余可花就是本月剩余；本月已进小金库的 '+fmt(d.piggyLocked)+' 和上月结转的 '+fmt(d.piggyCarry)+' 都不算进剩余可花，把小金库钱手动调用到本月金额后，才变成剩余可花。月底结算时本月没花完的结余（包括没花掉的存款目标）自动转入小金库。</p></details>'
+  guide("这个栏目是干什么的：想买的东西先放着攒钱，小金库随时存取",["过完每一天，当天的今日省钱自动存入小金库；也可以在下面手动存入、改余额。","本月钱不够时：点「调用到本月」，小金库的钱立刻补进本月可用，今日预算和饭钱预留跟着重算。","心愿单有 3 天冷静期，攒够了点「购买」优先从小金库扣，自动记一笔。"])
+  +'<div class="card"><b>小金库余额 '+fmt(d.piggy)+'</b><p class="muted">上月结转和手动存取合计 '+fmt(d.piggyManual)+'，过完的日子已自动存入 '+fmt(d.piggyAuto)+'（今天的今日省钱过完今天才存入）。小金库的钱没调用前不算进剩余可花，手动调用到本月后才变成剩余可花。</p>'
+  +'<details><summary>小金库余额怎么算的</summary><p class="muted">小金库和存款目标是两个分开的：存款目标是月初先扣掉的「打算存多少」，小金库是已经攒下来的钱。过完每一天，当天的今日省钱 = 当天今日预算 − 当天已花，为正时自动存入小金库并从剩余可花里锁住（流水里标「每日省钱自动存入」）；今天还没过完，先不存。改了过去某天的账，自动存入会跟着重算。手动存取 = 下面流水合计（存入为正，调用/买心愿单为负，改余额记差额）。小金库的钱没调用前不放在剩余可花里，剩余可花就是本月剩余；本月已进小金库的 '+fmt(d.piggyLocked)+' 和上月结转的 '+fmt(d.piggyCarry)+' 都不算进剩余可花，把小金库钱手动调用到本月金额后，才变成剩余可花。月底结算时本月没花完的结余（包括没花掉的存款目标）自动转入小金库。</p></details>'
   +'<label>金额（元）</label><input id="pgAmt" type="number" inputmode="decimal" placeholder="如 100">'
   +'<div class="stepbtn"><button onclick="piggyInMonth()">存入（从本月可用划入）</button><button class="ghost" onclick="piggyInExternal()">外部存入（不占本月）</button><button class="ghost" onclick="piggyOutToMonth()">调用到本月（补可用）</button></div>'
   +'<label>直接改余额（把小金库改成这个数，元）</label><input id="pgSet" type="number" inputmode="decimal" placeholder="如 200">'
   +'<p><button class="ghost" onclick="piggySetBalance()">改成这个余额</button></p>'
-  +'<p class="muted">说明：从本月划入会让今日可用变小；外部存入是本月之外的钱（如兼职专门存的），不占本月；改余额是把小金库对齐到你实际存的数，多退少补自动算；调用到本月会让今日可用变大。</p></div>'
+  +'<p class="muted">说明：从本月划入会让剩余可花变小，今日预算可能跟着变小；外部存入是本月之外的钱（如兼职专门存的），不占本月；改余额是把小金库对齐到你实际存的数，多退少补自动算；调用到本月会让剩余可花变大，今日预算最多恢复到月初每日预算，不会超过。</p></div>'
   +'<div class="card"><b>小金库流水</b>'+ledger+'</div>'
   +'<div class="card"><b>心愿单</b>'+list+'</div>';
 }
@@ -493,7 +522,7 @@ function piggyInMonth(){
   var d=derived();
   if(v>d.remDaily){alert("本月剩余可花只有 "+fmt(d.rem)+"，划不了这么多");return;}
   state.piggyTxns.push({id:uid(),date:effDate(),amountCents:v,kind:"in_month",note:"从本月可用划入"});
-  save();renderAll();alert("已存入小金库 "+fmt(v)+"，今日可用已相应变小");
+  save();renderAll();alert("已存入小金库 "+fmt(v)+"，剩余可花已相应变小");
 }
 function piggyInExternal(){
   var v=piggyAmt();if(!v)return;
@@ -514,7 +543,7 @@ function piggyCallToMonth(v){
   var linkId=null;
   if(carryPortion>0){linkId=uid();state.txns.push({id:linkId,date:effDate(),amountCents:carryPortion,type:"income",tag:"小金库调用转入",note:"从小金库调用到本月"});}
   state.piggyTxns.push({id:uid(),date:effDate(),amountCents:-v,kind:"out_to_month",note:"调用到本月可用",linkId:linkId});
-  save();renderAll();alert("已从小金库调用 "+fmt(v)+" 到本月，今日可用和饭钱预留已重算");
+  save();renderAll();alert("已从小金库调用 "+fmt(v)+" 到本月，剩余可花和饭钱预留已重算");
 }
 function piggySetBalance(){
   var target=yuanToCents(document.getElementById("pgSet").value);
@@ -563,7 +592,25 @@ function loadDemo(){
   state=s;save();renderAll();alert("示例已载入：已花505元，今天模拟为10号，去试算耳机299元看看");
 }
 function resetAll(){if(confirm("清空所有数据重来？")){state=defaultState();save();renderAll();}}
-function download(name,text,type){var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type:type}));a.download=name;a.click();}
+function isNativeApp(){try{return !!(window.Capacitor&&(typeof window.Capacitor.isNativePlatform!=="function"||window.Capacitor.isNativePlatform()));}catch(e){return false;}}
+function showCopyBox(name,text){
+  var old=document.getElementById("copyBox");if(old)old.remove();
+  var d=document.createElement("div");d.id="copyBox";
+  d.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px";
+  d.innerHTML='<div style="background:#fff;border-radius:12px;padding:16px;max-width:560px;width:100%">'
+    +'<div style="font-weight:700;margin-bottom:8px">导出：'+name+'</div>'
+    +'<div style="font-size:13px;color:#555;margin-bottom:8px">App 里不能直接下载文件。点「全选复制」后，把内容粘贴保存到笔记或文件里；恢复时存成同名文件再用导入。</div>'
+    +'<textarea id="copyText" readonly style="width:100%;height:180px;font-size:12px"></textarea>'
+    +'<div style="display:flex;gap:8px;margin-top:10px"><button id="copyBtn" style="flex:1">全选复制</button><button id="copyClose" style="flex:1">关闭</button></div></div>';
+  document.body.appendChild(d);
+  var ta=document.getElementById("copyText");ta.value=text;
+  document.getElementById("copyBtn").onclick=function(){ta.focus();ta.select();try{document.execCommand("copy");}catch(e){}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).catch(function(){});}alert("已全选并尝试复制，粘贴保存即可");};
+  document.getElementById("copyClose").onclick=function(){d.remove();};
+}
+function download(name,text,type){
+  if(isNativeApp()){showCopyBox(name,text);return;}
+  var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type:type}));a.download=name;a.click();
+}
 function exportJSON(){download("生活费备份.json",JSON.stringify(state,null,2),"application/json");}
 function exportCSV(){
   var rows=["日期,类型,标签,金额元,备注"];
