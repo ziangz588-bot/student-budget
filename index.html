@@ -97,8 +97,8 @@ function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2
 function todayISO(){var d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
 function defaultState(){
   var t=todayISO();
-  return {config:{month:t.slice(0,7),totalCents:300000,mealCents:4500,savingCents:30000,testDate:"",overspendMode:null,
-    fixed:[{id:uid(),tag:"话费/流量",amountCents:5000,day:1,cycle:"monthly",enabled:true},{id:uid(),tag:"交通",amountCents:10000,day:1,cycle:"monthly",enabled:true},{id:uid(),tag:"订阅会员",amountCents:5000,day:5,cycle:"monthly",enabled:true}],
+  return {config:{month:t.slice(0,7),totalCents:0,mealCents:0,savingCents:0,testDate:"",overspendMode:null,
+    fixed:[],
     dailyTags:PRESET_TAGS.slice(),customFixedTags:[]},
     txns:[],wishlist:[],piggyTxns:[],archives:[]};
 }
@@ -310,7 +310,8 @@ function renderHome(){
   if(c.overspendMode==="keepStandard")lock='<p class="pill">已选模式一：每天按 '+fmt(c.mealCents)+' 吃</p>';
   if(c.overspendMode==="spreadEven")lock='<p class="pill">已选模式二：每天饭钱 '+fmt(d.R>0?d.rem/d.R:0)+'</p>';
   document.getElementById("page-home").innerHTML=
-  guide("新手四步，照着点就行",["先点顶栏「设置」：填这个月总共多少钱、每天饭钱留多少（如 45 元），保存一次就行。","每天点「记一笔」：填金额、选标签、保存，首页数字会自动变。","想买耳机/衣服先点「能不能买」：填价格看红黄绿，再决定买不买。","哪天懒得记了：到「记一笔」最上面填一下手里还剩多少钱，一键校准。"])
+  (c.totalCents===0?'<div class="card" style="border-color:#f0b429"><b>第一次使用，数据是全新的</b><p class="muted">没有预置任何金额和固定费用。先点顶栏「设置」填你这个月的总金额、每天饭钱、存款目标，再按需添加固定费用，保存后就能开始记账。</p></div>':"")
+  +guide("新手四步，照着点就行",["先点顶栏「设置」：填这个月总共多少钱、每天饭钱留多少（如 45 元），保存一次就行。","每天点「记一笔」：填金额、选标签、保存，首页数字会自动变。","想买耳机/衣服先点「能不能买」：填价格看红黄绿，再决定买不买。","哪天懒得记了：到「记一笔」最上面填一下手里还剩多少钱，一键校准。"])
   +simBarCard(d)
   +'<div class="card"><div class="muted">'+c.month+' · 今天（'+d.ed+(c.testDate?"，测试日期":"，真实日期")+'）· 还剩 '+d.R+' 天</div><div class="row" style="align-items:flex-end"><div><div class="big">'+fmt(d.rem)+'</div><div class="muted">剩余可花（本月剩余，不含小金库）</div></div><div><div style="font-size:26px;font-weight:700">'+fmt(d.rem-d.mealReserveRemaining)+'</div><div class="muted">去掉饭钱后可花（已留出接下来 '+d.R+' 天饭钱 '+fmt(d.mealReserveRemaining)+'）</div></div></div><div class="muted">已扣固定费 '+fmt(d.F)+'、存款目标 '+fmt(c.savingCents)+' · 本月总金额 '+fmt(d.B)+' · 已花 '+fmt(d.spent)+'</div>'+lock
   +'<div class="row" style="margin-top:10px"><div>今日预算<br><b style="font-size:20px">'+fmt(d.todayBudget)+'</b></div><div>今日已花<br><b style="font-size:20px">'+fmt(d.todaySpent)+'</b></div><div>今日省钱<br><b style="font-size:20px"'+(todaySaved<0?' class="red"':"")+'>'+fmt(todaySaved)+'</b></div><div>小金库<br><b style="font-size:20px">'+fmt(Math.max(0,d.piggy))+'</b>'+(d.piggy<0?' <span class="red">（实际 '+fmt(d.piggy)+'）</span>':"")+'<br><button class="small ghost" onclick="goPage(\'wish\')">存取小金库</button></div></div>'
@@ -585,6 +586,8 @@ function toggleFixed(id){var f=state.config.fixed.find(function(x){return x.id==
 function delFixed(id){state.config.fixed=state.config.fixed.filter(function(f){return f.id!==id;});save();renderAll();}
 function loadDemo(){
   var s=defaultState();
+  s.config.totalCents=300000;s.config.mealCents=4500;s.config.savingCents=30000;
+  s.config.fixed=[{id:uid(),tag:"话费/流量",amountCents:5000,day:1,cycle:"monthly",enabled:true},{id:uid(),tag:"交通",amountCents:10000,day:1,cycle:"monthly",enabled:true},{id:uid(),tag:"订阅会员",amountCents:5000,day:5,cycle:"monthly",enabled:true}];
   s.config.testDate=s.config.month+"-10";
   for(var d=1;d<=9;d++)s.txns.push({id:uid(),date:s.config.month+"-"+String(d).padStart(2,"0"),amountCents:4500,type:"expense",tag:"餐饮",note:"示例吃饭"});
   s.txns.push({id:uid(),date:s.config.month+"-09",amountCents:10000,type:"expense",tag:"其他",note:"示例其他支出"});
